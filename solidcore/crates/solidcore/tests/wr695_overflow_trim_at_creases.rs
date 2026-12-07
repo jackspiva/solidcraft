@@ -337,6 +337,12 @@ fn variable_round(r0: f64, r1: f64) -> (f64, (usize, usize, usize), f64) {
     built
 }
 
+/// The rounding of a point evaluated on the variable round's curves: 64 eps of the box's
+/// largest coordinate (30), the scale `crosses_surface` accepts a crossing's residual at
+/// where it exceeds the tolerance's (every point of the round lies in the box). The cases
+/// reach 1.2e-14 against its 4.3e-13.
+const EVALUATION_ROUNDING: f64 = 64.0 * f64::EPSILON * 30.0;
+
 /// #17673: the variable round past the box's top (`wr631_cliff_overflow_construction`'s
 /// case and closed forms, Gauss-Legendre to 1e-9), trimmed at its creases, from either
 /// end. The creases meet the sheet's end section at its corners: each crease now ends
@@ -348,6 +354,12 @@ fn variable_round(r0: f64, r1: f64) -> (f64, (usize, usize, usize), f64) {
 /// is split along once (in the piece), so the merge is given no overlapping curves. The
 /// face, edge and vertex counts are those the removed subtraction built (this test
 /// compared against it while it was the flag-off path).
+///
+/// The sheet edge a crease meets is split at the meet's own parameter on its curve, the
+/// point the crease ends on, so every edge's curve ends on its vertices to the rounding of
+/// evaluating it there: within [`EVALUATION_ROUNDING`]. (Left to the merge, a rail run
+/// past the box's bottom, 2 -> 50 and 50 -> 2, was split at its own curve/curve
+/// intersection, 9.7e-13 and 1.0e-12 off the vertex the bottom's crease ends on.)
 #[test]
 fn a_variable_round_past_a_box_top_trimmed_at_its_creases_keeps_its_closed_form() {
     for (r1, closed, counts) in [
@@ -368,7 +380,7 @@ fn a_variable_round_past_a_box_top_trimmed_at_its_creases_keeps_its_closed_form(
                 "{r0} -> {r1}: the subtraction's faces, edges, vertices"
             );
             assert!(
-                gap <= 1e-12,
+                gap <= EVALUATION_ROUNDING,
                 "{r0} -> {r1}: an edge's curve {gap} off its vertices"
             );
         }

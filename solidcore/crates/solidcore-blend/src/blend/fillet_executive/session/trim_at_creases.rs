@@ -1347,7 +1347,8 @@ fn split_sheet_edges_at_meets(
         let Some(c) = target else {
             continue;
         };
-        let curve = edge::curve(sheet, c)?.ok_or_else(|| input_missing(OverflowInput::EdgeCurve))?;
+        let curve =
+            edge::curve(sheet, c)?.ok_or_else(|| input_missing(OverflowInput::EdgeCurve))?;
         let at = curve.evaluate_point(k, t)?;
         let near_end = match edge::start_end_vertices(sheet, c)? {
             (Some(sv), Some(ev)) => {
@@ -1372,6 +1373,55 @@ fn split_sheet_edges_at_meets(
             list.retain(|&x| x != c);
             list.push(e1);
             list.push(e2);
+        }
+    }
+    Ok(())
+}
+
+/// Splits each edge of face `f` of `b` that passes within `tol` of one of `points` (a
+/// vertex of the sheet's boundary to be imprinted on the face) at the point's drop on its
+/// curve, unless it lies within `tol` of one of the edge's ends. Left to the imprint's
+/// merge, the edge was split at its own curve/curve intersection with the sheet's edge, up
+/// to ~1e-12 off the sheet's vertex, and the sew kept that vertex: a variable round past a
+/// box's top, 2 -> 50, ended its rail and the bottom's crease 6.1e-13 from it. A drop
+/// onto the edge's curve is that close only to the rounding of the curve's evaluation. A
+/// split the edge refuses is left to the merge, as before.
+fn split_face_edges_at_points(
+    k: &mut Kernel,
+    b: &mut Brep,
+    env: &mut NotifyEnv<'_>,
+    f: FaceId,
+    points: &[Point3],
+    tol: f64,
+) -> Result<()> {
+    let key_of = env.key_of;
+    let curve_ref = |e: EdgeId, kind: i64| ObjectRef {
+        key: key_of(EntityRef::Edge(e)).key,
+        type_code: kind,
+    };
+    for &p in points {
+        let mut hit = None;
+        for e in face::p4::edges(b, f, None, false, None)? {
+            let (Some(sv), Some(ev)) = edge::start_end_vertices(b, e)? else {
+                continue;
+            };
+            if vertex::point(b, sv)?.distance(p) <= tol || vertex::point(b, ev)?.distance(p) <= tol
+            {
+                continue;
+            }
+            let Some(curve) = edge::curve(b, e)? else {
+                continue;
+            };
+            let ivl = edge::interval(b, e)?;
+            if let Some((t, d)) = drop_on(k, curve, &ivl, p)? {
+                if d <= tol && ivl.min() < t && t < ivl.max() {
+                    hit = Some((e, t));
+                    break;
+                }
+            }
+        }
+        if let Some((e, t)) = hit {
+            crate::topology::brep::p9::make_vertex_split_edge(k, b, e, t, env, &curve_ref)?;
         }
     }
     Ok(())
@@ -2854,10 +2904,22 @@ impl FilletSession<'_> {
         let mut imprints: Vec<(Vec<FaceId>, Vec<Curve>)> = Vec::new();
         for &f in &target_faces {
             let mut on = Vec::new();
+            // the ends of the sheet's edges on this face: where one lies on an edge of the
+            // face, the edge is split there before the imprint
+            let mut ends = Vec::new();
             for &e in &lamina_edges {
                 if edge_on_surface(k, &sheet, e, self.objects.target, f, on_tol)? {
                     on.push(edge_curve(k, &sheet, e)?);
+                    if let (Some(sv), Some(ev)) = edge::start_end_vertices(&sheet, e)? {
+                        ends.push(vertex::point(&sheet, sv)?);
+                        ends.push(vertex::point(&sheet, ev)?);
+                    }
                 }
+            }
+            if !ends.is_empty() {
+                self.with_target_env(k, |k, b, env, _| {
+                    split_face_edges_at_points(k, b, env, f, &ends, tol)
+                })?;
             }
             // an extension's runs from a chain's end to its foot lie on the walls beside it;
             // with the sheet's section there they fence what the blend takes off that wall
